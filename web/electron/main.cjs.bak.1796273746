@@ -1,0 +1,55 @@
+const { app, BrowserWindow } = require('electron');
+const path = require('path');
+const { pathToFileURL } = require('url');
+
+const isDev = process.env.NODE_ENV === 'development';
+
+function createWindow() {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    minWidth: 800,
+    minHeight: 600,
+    title: 'A22 Messenger',
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true,
+      // для отладки при загрузке local file
+      webSecurity: true,
+    },
+  });
+
+  if (isDev) {
+    win.loadURL('http://localhost:5173');
+    win.webContents.openDevTools();
+  } else {
+    const indexPath = path.join(__dirname, '..', 'dist', 'index.html');
+    console.log('[electron] loading:', indexPath);
+    console.log('[electron] __dirname:', __dirname);
+    console.log('[electron] exists:', require('fs').existsSync(indexPath));
+
+    win.loadFile(indexPath);
+    // Раскомментируйте для отладки production-версии:
+    win.webContents.openDevTools();
+  }
+
+  // Логирование ошибок загрузки
+  win.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+    console.error('[electron] did-fail-load:', errorCode, errorDescription, validatedURL);
+  });
+
+  win.webContents.on('console-message', (event, level, message) => {
+    console.log('[renderer]', message);
+  });
+}
+
+app.whenReady().then(() => {
+  createWindow();
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
+});

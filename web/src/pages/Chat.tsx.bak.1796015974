@@ -1,0 +1,677 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  getRooms, createGroupChat, startDM, getMessages, editMessage, deleteMessage,
+  getAllUsers, uploadFile, getRoomMembers,
+} from '../api'
+import { useCall } from '../hooks/useCall'
+import { useIsMobile } from '../hooks/useIsMobile'
+import CallModal from '../components/CallModal'
+import IncomingCall from '../components/IncomingCall'
+
+type Room = {
+  id: string; name: string; type: string;
+  peer_id?: string; peer_name?: string;
+  last_message?: string; last_message_time?: string;
+  members_count: number;
+}
+type User = { id: string; username: string; display_name: string; role: string }
+type Msg = {
+  id: string; room_id: string; sender_id: string; sender_name?: string;
+  content: string; type: string;
+  file_url?: string; file_name?: string; file_size?: number; mime_type?: string;
+  parent_message_id?: string;
+  parent_message_content?: string;
+  edited_at?: string; deleted_at?: string; created_at: string;
+}
+
+export default function Chat({ auth, onLogout }: { auth: any; onLogout: () => void }) {
+  const token = auth.token
+  const isMobile = useIsMobile()
+
+  const [rooms, setRooms] = useState<Room[]>([])
+  const [users, setUsers] = useState<User[]>([])
+  const [activeRoom, setActiveRoom] = useState<Room | null>(null)
+  const [members, setMembers] = useState<any[]>([])
+
+  const [messages, setMessages] = useState<Msg[]>([])
+  const [input, setInput] = useState('')
+  const [replyTo, setReplyTo] = useState<Msg | null>(null)
+  const [editing, setEditing] = useState<{ id: string; content: string } | null>(null)
+  const [openMenu, setOpenMenu] = useState<string | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [showAddParticipant, setShowAddParticipant] = useState(false)
+
+  const [showCreateMenu, setShowCreateMenu] = useState(false)
+  const [showNewDM, setShowNewDM] = useState(false)
+  const [showNewGroup, setShowNewGroup] = useState(false)
+  const [groupName, setGroupName] = useState('')
+  const [selectedMembers, setSelectedMembers] = useState<string[]>([])
+
+  const wsRef = useRef<WebSocket | null>(null)
+  const endRef = useRef<HTMLDivElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const call = useCall(auth.token, auth.user.id, auth.user.display_name || auth.user.username)
+
+  async function refreshRooms() {
+    try {
+      const res = await getRooms(token)
+      setRooms(res || [])
+      return res || []
+    } catch (e) { console.error(e); return [] }
+  }
+  async function refreshUsers() {
+    try { setUsers(await getAllUsers(token)) } catch (e) { console.error(e) }
+  }
+
+  useEffect(() => {
+    refreshRooms().then(rs => {
+      if (!isMobile && rs.length > 0) setActiveRoom(rs[0])
+    })
+    refreshUsers()
+  }, [token])
+
+  useEffect(() => {
+    if (!activeRoom) return
+    getMessages(token, activeRoom.id).then(setMessages).catch(console.error)
+    getRoomMembers(token, activeRoom.id).then(setMembers).catch(console.error)
+
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+    const ws = new WebSocket(`${proto}://${location.host}/ws?room_id=${activeRoom.id}&token=${token}`)
+    wsRef.current = ws
+
+    ws.onmessage = (ev) => {
+      const d = JSON.parse(ev.data)
+      if (d.event === 'message') {
+        setMessages(prev => [...prev, d.message])
+        refreshRooms()
+      } else if (d.event === 'message_edited') {
+        setMessages(prev => prev.map(m => m.id === d.message.id ? d.message : m))
+      } else if (d.event === 'message_deleted') {
+        setMessages(prev => prev.map(m => m.id === d.id ? { ...m, deleted_at: 'now' } : m))
+        refreshRooms()
+      }
+    }
+    return () => { ws.close(); wsRef.current = null }
+  }, [activeRoom?.id, token])
+
+  useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages.length])
+
+  function send() {
+    if (!input.trim() || !wsRef.current) return
+    wsRef.current.send(JSON.stringify({
+      type: 'text', content: input.trim(),
+      parent_message_id: replyTo?.id,
+    }))
+    setInput(''); setReplyTo(null)
+  }
+
+  async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0]; if (!f) return
+    setUploading(true)
+    try {
+      const res = await uploadFile(token, f)
+      if (wsRef.current) {
+        wsRef.current.send(JSON.stringify({
+          type: res.mime_type?.startsWith('image/') ? 'image' : 'file',
+          content: '', file_url: res.url, file_name: res.file_name,
+          file_size: res.file_size, mime_type: res.mime_type,
+          parent_message_id: replyTo?.id,
+        }))
+        setReplyTo(null)
+      }
+    } catch (err: any) { alert(err.message) }
+    finally { setUploading(false); if (fileInputRef.current) fileInputRef.current.value = '' }
+  }
+
+  async function saveEdit() {
+    if (!editing) return
+    try {
+      const updated = await editMessage(token, editing.id, editing.content)
+      setMessages(prev => prev.map(m => m.id === updated.id ? updated : m))
+      setEditing(null)
+    } catch (e: any) { alert(e.message) }
+  }
+
+  async function delMsg(m: Msg) {
+    if (!confirm('Удалить сообщение?')) return
+    try { await deleteMessage(token, m.id) } catch (e: any) { alert(e.message) }
+    setOpenMenu(null)
+  }
+
+  async function openDM(user: User) {
+    try {
+      const room = await startDM(token, user.id)
+      setShowNewDM(false)
+      setShowCreateMenu(false)
+      await refreshRooms()
+      const fresh = await getRooms(token) as Room[]
+      const found = fresh.find(r => r.id === room.id)
+      if (found) setActiveRoom(found)
+      else setActiveRoom({
+        id: room.id, name: '', type: 'private',
+        peer_id: user.id, peer_name: user.display_name || user.username,
+        members_count: 2,
+      })
+    } catch (e: any) { alert(e.message) }
+  }
+
+  async function createGroup() {
+    if (!groupName.trim()) { alert('Введите название группы'); return }
+    if (selectedMembers.length === 0) { alert('Выберите хотя бы одного участника'); return }
+    try {
+      const room = await createGroupChat(token, groupName.trim(), selectedMembers)
+      setShowNewGroup(false)
+      setShowCreateMenu(false)
+      setGroupName('')
+      setSelectedMembers([])
+      await refreshRooms()
+      setActiveRoom({
+        id: room.id, name: groupName.trim(), type: 'group', members_count: selectedMembers.length + 1,
+      })
+    } catch (e: any) { alert(e.message) }
+  }
+
+  function toggleMember(id: string) {
+    setSelectedMembers(prev =>
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+    )
+  }
+
+  const fmtTime = (iso: string) => {
+    try { return new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) }
+    catch { return '' }
+  }
+
+  function roomTitle(r: Room): string {
+    if (r.type === 'private') return r.peer_name || 'Личный чат'
+    return r.name || 'Без названия'
+  }
+
+  const showSidebar = !isMobile || !activeRoom
+  const showChat = !isMobile || activeRoom
+
+  return (
+    <div className="app-container" style={{ background: '#f3f2f1' }}>
+      {/* ЛЕВАЯ ПАНЕЛЬ: СПИСОК ЧАТОВ */}
+      {showSidebar && (
+        <aside style={{
+          width: isMobile ? '100%' : 340,
+          background: '#fff',
+          borderRight: isMobile ? 'none' : '1px solid #e1dfdd',
+          display: 'flex', flexDirection: 'column', height: '100%',
+        }}>
+          <div style={{ padding: isMobile ? '16px 16px 8px' : '20px 24px 8px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <h2 style={{ fontSize: 20, fontWeight: 700, margin: 0 }}>Чат</h2>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button
+                  onClick={() => setShowCreateMenu(true)}
+                  style={{
+                    background: '#6264a7', color: '#fff', border: 0, borderRadius: 6,
+                    cursor: 'pointer', fontSize: 18, fontWeight: 700,
+                    minWidth: 40, minHeight: 40, padding: '0 10px',
+                  }}
+                  title="Создать чат"
+                >+</button>
+                <button onClick={onLogout} style={{
+                  background: 'transparent', border: 'none', cursor: 'pointer',
+                  color: '#6264a7', fontSize: 13, fontWeight: 600, padding: '8px 6px',
+                }}>Выйти</button>
+              </div>
+            </div>
+            <div style={{ fontSize: 12, color: '#605e5c', marginTop: 4 }}>Недавние</div>
+          </div>
+
+          <div style={{ flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch' }}>
+            {rooms.map(r => {
+              const isActive = activeRoom?.id === r.id;
+              const title = roomTitle(r);
+              const initial = title.charAt(0).toUpperCase();
+              return (
+                <div
+                  key={r.id}
+                  onClick={() => { setActiveRoom(r); setReplyTo(null); setMessages([]); }}
+                  style={{
+                    padding: isMobile ? '14px 16px' : '12px 20px',
+                    display: 'flex', alignItems: 'center', gap: 12,
+                    cursor: 'pointer', minHeight: 64,
+                    background: isActive ? '#f5f5f5' : 'transparent',
+                    borderLeft: !isMobile && isActive ? '3px solid #6264a7' : '3px solid transparent',
+                    borderBottom: '1px solid #f0f0f0',
+                  }}
+                >
+                  <div style={{ position: 'relative', flexShrink: 0 }}>
+                    <div style={{
+                      width: 44, height: 44, borderRadius: '50%',
+                      background: r.type === 'group' ? '#d6e4ff' : '#e8ebfa',
+                      color: r.type === 'group' ? '#2a5bbf' : '#6264a7',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      fontSize: r.type === 'group' ? 20 : 18, fontWeight: 600,
+                    }}>
+                      {r.type === 'group' ? '👥' : initial}
+                    </div>
+                  </div>
+                  <div style={{ overflow: 'hidden', flex: 1 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 2 }}>
+                      <div style={{
+                        fontWeight: 600, fontSize: 15,
+                        whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                      }}>
+                        {title}
+                        {r.type === 'group' && <span style={{ fontSize: 11, opacity: 0.5, marginLeft: 6 }}>
+                          ({r.members_count})
+                        </span>}
+                      </div>
+                      {r.last_message_time && (
+                        <div style={{ fontSize: 11, color: '#605e5c', flexShrink: 0, marginLeft: 8 }}>
+                          {fmtTime(r.last_message_time)}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{
+                      fontSize: 13, color: '#605e5c',
+                      whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                    }}>
+                      {r.last_message || 'Нет сообщений'}
+                    </div>
+                  </div>
+                </div>
+              )
+            })}
+            {rooms.length === 0 && <div style={{ padding: 30, textAlign: 'center', color: '#888' }}>
+              Нет чатов. Нажмите «+», чтобы начать.
+            </div>}
+          </div>
+        </aside>
+      )}
+
+      {/* ПРАВАЯ ПАНЕЛЬ: ОКНО ЧАТА */}
+      {showChat && (
+        <main style={{ flex: 1, display: 'flex', flexDirection: 'column', height: '100%', background: '#f3f2f1', minWidth: 0 }}>
+          {!activeRoom ? (
+            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#605e5c', fontSize: 16, textAlign: 'center', padding: 20 }}>
+              Выберите чат, чтобы начать общение
+            </div>
+          ) : (
+            <>
+              <header style={{
+                padding: isMobile ? '12px 16px' : '16px 24px',
+                background: '#fff', borderBottom: '1px solid #e1dfdd',
+                display: 'flex', alignItems: 'center', gap: 12,
+                paddingTop: isMobile ? 'max(12px, env(safe-area-inset-top))' : '16px',
+              }}>
+                {isMobile && (
+                  <button
+                    onClick={() => setActiveRoom(null)}
+                    style={{
+                      background: 'transparent', border: 'none', fontSize: 24,
+                      cursor: 'pointer', color: '#6264a7',
+                      minWidth: 44, minHeight: 44, padding: '4px 8px',
+                    }}
+                  >←</button>
+                )}
+                <div style={{
+                  width: 32, height: 32, borderRadius: '50%',
+                  background: activeRoom.type === 'group' ? '#d6e4ff' : '#e8ebfa',
+                  color: activeRoom.type === 'group' ? '#2a5bbf' : '#6264a7',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600,
+                  fontSize: activeRoom.type === 'group' ? 18 : 14,
+                }}>
+                  {activeRoom.type === 'group' ? '👥' : roomTitle(activeRoom).charAt(0).toUpperCase()}
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{
+                    fontWeight: 600, fontSize: 15,
+                    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                  }}>
+                    {roomTitle(activeRoom)}
+                  </div>
+                  {activeRoom.type === 'group' && (
+                    <div style={{ fontSize: 11, color: '#605e5c' }}>
+                      {members.length} участник(ов)
+                    </div>
+                  )}
+                </div>
+
+                {activeRoom.type === 'private' && activeRoom.peer_id && (
+                  <button
+                    onClick={() => call.startCall(activeRoom.peer_id!, roomTitle(activeRoom))}
+                    style={{
+                      background: '#6264a7', color: '#fff', border: 0, borderRadius: 6,
+                      padding: isMobile ? '10px 12px' : '8px 14px',
+                      cursor: 'pointer', fontWeight: 600,
+                      minWidth: 44, minHeight: 44,
+                    }}
+                  >📹{!isMobile && ' Видеозвонок'}</button>
+                )}
+              </header>
+
+              <div style={{
+                flex: 1, overflowY: 'auto', WebkitOverflowScrolling: 'touch',
+                padding: isMobile ? '12px' : '24px',
+                display: 'flex', flexDirection: 'column', gap: isMobile ? 10 : 16,
+              }}>
+                {messages.map(m => {
+                  const isMe = m.sender_id === auth.user.id;
+                  return (
+                    <div key={m.id} style={{
+                      alignSelf: isMe ? 'flex-end' : 'flex-start',
+                      maxWidth: isMobile ? '85%' : '70%',
+                    }}>
+                      <div style={{
+                        fontSize: 11, color: '#605e5c', marginBottom: 4,
+                        textAlign: isMe ? 'right' : 'left',
+                      }}>
+                        {isMe ? 'Вы' : (m.sender_name || 'пользователь')} • {fmtTime(m.created_at)}
+                        {m.edited_at && ' (изм.)'}
+                      </div>
+                      <div style={{
+                        padding: '10px 14px', borderRadius: 8, fontSize: 15, position: 'relative',
+                        background: isMe ? '#e8ebfa' : '#fff', border: '1px solid #e1dfdd',
+                        color: '#252423', wordBreak: 'break-word',
+                      }}>
+                        {m.parent_message_id && (
+                          <div style={{
+                            fontSize: 11, color: '#605e5c', marginBottom: 6,
+                            borderLeft: '2px solid #6264a7', paddingLeft: 8,
+                            whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                          }}>
+                            {m.parent_message_content || '📎 Вложение'}
+                          </div>
+                        )}
+
+                        {m.deleted_at ? (
+                          <i style={{ color: '#888' }}>Сообщение удалено</i>
+                        ) : editing?.id === m.id ? (
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <input value={editing.content} onChange={e => setEditing({ ...editing, content: e.target.value })}
+                              style={{ flex: 1, padding: 8, borderRadius: 4, border: '1px solid #ccc', fontSize: 16 }} />
+                            <button onClick={saveEdit} style={{ padding: '6px 10px', background: '#6264a7', color: '#fff', border: 0, borderRadius: 4, cursor: 'pointer', minWidth: 44 }}>OK</button>
+                            <button onClick={() => setEditing(null)} style={{ padding: '6px 10px', background: '#ccc', border: 0, borderRadius: 4, cursor: 'pointer', minWidth: 44 }}>×</button>
+                          </div>
+                        ) : (
+                          <>
+                            {m.content && <div style={{ whiteSpace: 'pre-wrap' }}>{m.content}</div>}
+                            {m.file_url && m.mime_type?.startsWith('image/') && (
+                              <img src={m.file_url} alt="img" style={{ maxWidth: '100%', borderRadius: 4, marginTop: 8, cursor: 'pointer' }} onClick={() => window.open(m.file_url, '_blank')} />
+                            )}
+                            {m.file_url && !m.mime_type?.startsWith('image/') && (
+                              <a href={m.file_url} target="_blank" rel="noreferrer" style={{
+                                display: 'inline-flex', alignItems: 'center', gap: 6, marginTop: 8,
+                                color: '#6264a7', textDecoration: 'none',
+                              }}>
+                                📎 {m.file_name} ({m.file_size ? Math.round(m.file_size / 1024) + ' KB' : ''})
+                              </a>
+                            )}
+                          </>
+                        )}
+
+                        {!m.deleted_at && (
+                          <button onClick={() => setOpenMenu(openMenu === m.id ? null : m.id)}
+                            style={{
+                              position: 'absolute', top: 2, right: 2,
+                              background: 'transparent', border: 0, color: '#888', cursor: 'pointer',
+                              fontSize: 16, padding: '4px 8px', minWidth: 32, minHeight: 32,
+                            }}>⋯</button>
+                        )}
+                        {openMenu === m.id && (
+                          <div style={{
+                            position: 'absolute', top: 28, right: 0,
+                            background: '#fff', border: '1px solid #e1dfdd', borderRadius: 6,
+                            padding: 4, zIndex: 10, display: 'flex', flexDirection: 'column',
+                            boxShadow: '0 2px 8px rgba(0,0,0,0.15)', minWidth: 160,
+                          }}>
+                            <button onClick={() => { setReplyTo(m); setOpenMenu(null); }} style={menuBtn}>↪ Ответить</button>
+                            {m.sender_id === auth.user.id && <button onClick={() => { setEditing({ id: m.id, content: m.content }); setOpenMenu(null); }} style={menuBtn}>✏️ Изменить</button>}
+                            {(m.sender_id === auth.user.id || auth.user.role === 'admin') && <button onClick={() => delMsg(m)} style={{ ...menuBtn, color: '#d32f2f' }}>🗑️ Удалить</button>}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+                <div ref={endRef} />
+              </div>
+
+              <div className="safe-bottom" style={{
+                padding: isMobile ? '10px 12px' : '16px 24px',
+                background: '#fff', borderTop: '1px solid #e1dfdd',
+              }}>
+                {replyTo && (
+                  <div style={{
+                    background: '#f3f2f1', padding: '8px 12px', borderRadius: 4, marginBottom: 8,
+                    display: 'flex', justifyContent: 'space-between', fontSize: 13, color: '#605e5c',
+                  }}>
+                    <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      Ответ на: <i>{replyTo.content.slice(0, 50)}</i>
+                    </span>
+                    <button onClick={() => setReplyTo(null)} style={{ background: 'transparent', border: 0, cursor: 'pointer', color: '#6264a7', padding: 4 }}>×</button>
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                  <input ref={fileInputRef} type="file" onChange={handleUpload} style={{ display: 'none' }} />
+                  <button onClick={() => fileInputRef.current?.click()} disabled={uploading}
+                    style={{
+                      background: 'transparent', border: 'none', fontSize: 22,
+                      cursor: 'pointer', color: '#6264a7',
+                      minWidth: 44, minHeight: 44, padding: 4,
+                    }}>
+                    {uploading ? '⏳' : '📎'}
+                  </button>
+                  <input value={input} onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && send()}
+                    placeholder="Сообщение..."
+                    style={{
+                      flex: 1, padding: isMobile ? '12px 16px' : '10px 16px',
+                      borderRadius: 20, border: '1px solid #e1dfdd',
+                      background: '#f3f2f1', outline: 'none', fontSize: 16, minWidth: 0,
+                    }} />
+                  <button onClick={send} style={{
+                    background: 'transparent', border: 'none', fontSize: 22,
+                    cursor: 'pointer', color: '#6264a7',
+                    minWidth: 44, minHeight: 44, padding: 4,
+                  }}>➤</button>
+                </div>
+              </div>
+            </>
+          )}
+        </main>
+      )}
+
+      {/* МОДАЛКА: ВЫБОР ТИПА ЧАТА */}
+      {showCreateMenu && (
+        <Modal onClose={() => setShowCreateMenu(false)} isMobile={isMobile}>
+          <h3 style={{ marginTop: 0 }}>Создать чат</h3>
+          <button
+            onClick={() => { setShowCreateMenu(false); setShowNewDM(true) }}
+            style={menuLargeBtn}
+          >👤 Написать пользователю</button>
+          <button
+            onClick={() => { setShowCreateMenu(false); setShowNewGroup(true) }}
+            style={menuLargeBtn}
+          >👥 Создать группу</button>
+          <button onClick={() => setShowCreateMenu(false)} style={{ ...btnGray, width: '100%', marginTop: 8, minHeight: 44 }}>
+            Отмена
+          </button>
+        </Modal>
+      )}
+
+      {/* МОДАЛКА: НОВЫЙ DM */}
+      {showNewDM && (
+        <Modal onClose={() => setShowNewDM(false)} isMobile={isMobile}>
+          <h3 style={{ marginTop: 0 }}>Написать пользователю</h3>
+          <div style={{ maxHeight: '60vh', overflowY: 'auto', marginBottom: 12 }}>
+            {users.map(u => (
+              <div key={u.id} style={{
+                display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                padding: '10px 0', borderBottom: '1px solid #333', gap: 8,
+              }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10, overflow: 'hidden' }}>
+                  <div style={{
+                    width: 36, height: 36, borderRadius: '50%',
+                    background: '#e8ebfa', color: '#6264a7',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, flexShrink: 0,
+                  }}>
+                    {(u.display_name || u.username).charAt(0).toUpperCase()}
+                  </div>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {u.display_name || u.username}
+                  </span>
+                </div>
+                <button
+                  onClick={() => openDM(u)}
+                  style={{
+                    padding: '8px 14px', background: '#6264a7', color: '#fff', border: 0,
+                    borderRadius: 4, cursor: 'pointer', whiteSpace: 'nowrap', minHeight: 40,
+                  }}
+                >Написать</button>
+              </div>
+            ))}
+            {users.length === 0 && <div style={{ padding: 20, textAlign: 'center', color: '#888' }}>Нет пользователей</div>}
+          </div>
+          <button onClick={() => setShowNewDM(false)} style={{ ...btnGray, width: '100%', minHeight: 44 }}>Закрыть</button>
+        </Modal>
+      )}
+
+      {/* МОДАЛКА: НОВАЯ ГРУППА */}
+      {showNewGroup && (
+        <Modal onClose={() => setShowNewGroup(false)} isMobile={isMobile}>
+          <h3 style={{ marginTop: 0 }}>Создать группу</h3>
+          <label style={lbl}>Название</label>
+          <input
+            value={groupName}
+            onChange={e => setGroupName(e.target.value)}
+            placeholder="Например: Рабочая группа"
+            style={{ ...inp, width: '100%', marginBottom: 12 }}
+            autoFocus
+          />
+          <label style={lbl}>Участники ({selectedMembers.length} выбрано)</label>
+          <div style={{ maxHeight: '40vh', overflowY: 'auto', marginBottom: 16, border: '1px solid #444', borderRadius: 6, padding: 8 }}>
+            {users.map(u => {
+              const checked = selectedMembers.includes(u.id)
+              return (
+                <label key={u.id} style={{
+                  display: 'flex', alignItems: 'center', gap: 10,
+                  padding: '10px 6px', borderBottom: '1px solid #333', cursor: 'pointer',
+                }}>
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() => toggleMember(u.id)}
+                    style={{ width: 20, height: 20, cursor: 'pointer' }}
+                  />
+                  <div style={{
+                    width: 32, height: 32, borderRadius: '50%',
+                    background: '#e8ebfa', color: '#6264a7',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 600, flexShrink: 0,
+                  }}>
+                    {(u.display_name || u.username).charAt(0).toUpperCase()}
+                  </div>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {u.display_name || u.username}
+                  </span>
+                </label>
+              )
+            })}
+            {users.length === 0 && <div style={{ padding: 20, textAlign: 'center', color: '#888' }}>Нет пользователей</div>}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button onClick={createGroup} style={{ ...btnPrimary, flex: 1, minHeight: 44 }}>
+              Создать группу
+            </button>
+            <button onClick={() => { setShowNewGroup(false); setGroupName(''); setSelectedMembers([]) }}
+              style={{ ...btnGray, flex: 1, minHeight: 44 }}>
+              Отмена
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {/* ЗВОНКИ */}
+      {call.state === 'incoming' && call.incoming && (
+        <IncomingCall fromName={call.incoming.fromName} onAccept={call.acceptCall} onReject={call.rejectCall} />
+      )}
+      {(call.state === 'active' || call.state === 'calling') && (
+        <CallModal
+          localStream={call.localStream}
+          participants={call.participants}
+          onHangup={call.hangup}
+          onAddParticipant={() => setShowAddParticipant(true)}
+        />
+      )}
+
+      {showAddParticipant && (
+        <div style={{
+          position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          zIndex: 500, padding: isMobile ? 12 : 0,
+        }}>
+          <div style={{
+            background: '#fff', padding: 20, borderRadius: 12,
+            width: isMobile ? '100%' : 360, maxHeight: '80vh', overflow: 'auto',
+          }}>
+            <h3 style={{ marginTop: 0 }}>Добавить участника</h3>
+            {users
+              .filter(u => u.id !== auth.user.id && !call.participants[u.id])
+              .map(u => (
+                <div key={u.id} style={{
+                  display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                  padding: '10px 0', borderBottom: '1px solid #eee', gap: 8,
+                }}>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {u.display_name || u.username}
+                  </span>
+                  <button
+                    onClick={() => { call.addParticipant(u.id, u.display_name || u.username); setShowAddParticipant(false) }}
+                    style={{
+                      padding: '8px 14px', background: '#6264a7', color: '#fff', border: 0,
+                      borderRadius: 4, cursor: 'pointer', whiteSpace: 'nowrap', minHeight: 40,
+                    }}
+                  >+ Добавить</button>
+                </div>
+              ))}
+            <button onClick={() => setShowAddParticipant(false)} style={{
+              marginTop: 16, width: '100%', padding: 12,
+              background: '#ccc', border: 0, borderRadius: 4, cursor: 'pointer', minHeight: 44,
+            }}>Закрыть</button>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Modal({ children, onClose, isMobile }: { children: React.ReactNode; onClose: () => void; isMobile: boolean }) {
+  return (
+    <div onClick={onClose} style={{
+      position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+      display: 'flex', alignItems: isMobile ? 'flex-end' : 'center', justifyContent: 'center',
+      zIndex: 200, padding: isMobile ? 0 : 16,
+    }}>
+      <div onClick={e => e.stopPropagation()} style={{
+        background: '#252545', padding: 24,
+        borderRadius: isMobile ? '16px 16px 0 0' : 12,
+        width: isMobile ? '100%' : 440, maxWidth: '100%',
+        maxHeight: '90vh', overflowY: 'auto', color: '#fff',
+        paddingBottom: isMobile ? 'max(24px, env(safe-area-inset-bottom))' : 24,
+      }}>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+const menuBtn: React.CSSProperties = {
+  padding: '10px 16px', background: 'transparent', border: 0,
+  color: '#252423', cursor: 'pointer', fontSize: 14, textAlign: 'left', minHeight: 40,
+}
+const menuLargeBtn: React.CSSProperties = {
+  display: 'block', width: '100%', padding: '16px 20px',
+  background: '#4a4aff', border: 0, borderRadius: 8, color: '#fff',
+  cursor: 'pointer', fontSize: 16, fontWeight: 600, textAlign: 'left',
+  marginBottom: 10, minHeight: 56,
+}
+const btnPrimary: React.CSSProperties = { padding: '10px 16px', background: '#4a4aff', border: 0, color: '#fff', borderRadius: 6, cursor: 'pointer', fontWeight: 600 }
+const btnGray: React.CSSProperties = { padding: '10px 16px', background: '#444', border: 0, color: '#fff', borderRadius: 6, cursor: 'pointer' }
+const inp: React.CSSProperties = { padding: 12, borderRadius: 6, border: '1px solid #444', background: '#1a1a2e', color: '#fff', fontSize: 16 }
+const lbl: React.CSSProperties = { display: 'block', fontSize: 12, opacity: 0.8, marginBottom: 6 }

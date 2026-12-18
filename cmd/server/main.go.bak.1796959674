@@ -1,0 +1,105 @@
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+
+	"a22-messenger/internal/auth"
+	"a22-messenger/internal/call"
+	"a22-messenger/internal/chat"
+	mw "a22-messenger/internal/middleware"
+	"a22-messenger/internal/upload"
+	"a22-messenger/internal/user"
+	"a22-messenger/pkg/config"
+	"a22-messenger/pkg/database"
+)
+
+func main() {
+	cfg := config.Load()
+	ctx := context.Background()
+
+	db, err := database.New(ctx, cfg.DatabaseURL)
+	if err != nil { log.Fatalf("db: %v", err) }
+	defer db.Close()
+
+	authRepo := auth.NewRepository(db.Pool)
+	authSvc := auth.NewService(authRepo, cfg.JWTSecret)
+	authHandler := auth.NewHandler(authSvc)
+
+	chatRepo := chat.NewRepository(db.Pool)
+	chatSvc := chat.NewService(chatRepo)
+	hub := chat.NewHub()
+	chatHandler := chat.NewHandler(chatSvc, chatRepo, hub)
+
+	userHandler := user.NewHandler(db.Pool)
+	callHub := call.NewCallHub()
+
+	uploadDir := filepath.Join(".", "uploads")
+	os.MkdirAll(uploadDir, 0o755)
+	uploadHandler, err := upload.NewHandler(uploadDir, "/uploads")
+	if err != nil { log.Fatalf("upload: %v", err) }
+
+	r := chi.NewRouter()
+	r.Use(middleware.Logger)
+	r.Use(middleware.Recoverer)
+
+	r.Get("/api/health", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"status":"ok"}`))
+	})
+	r.Post("/api/login", authHandler.Login)
+	r.Handle("/uploads/*", http.StripPrefix("/uploads/", http.FileServer(http.Dir(uploadDir))))
+
+	// WebSocket для звонков (собственная аутентификация внутри)
+	r.Get("/ws/call", callHub.HandleWebSocket(authSvc))
+
+	r.Group(func(r chi.Router) {
+		r.Use(mw.JWTMiddleware(authSvc))
+
+		r.Get("/api/me", authHandler.Me)
+		r.Post("/api/me/password", authHandler.ChangePassword)
+
+		r.Get("/ws", chatHandler.HandleWebSocket)
+		r.Get("/api/rooms", chatHandler.GetRooms)
+		r.Post("/api/rooms", chatHandler.CreateRoom)
+		r.Post("/api/dm", chatHandler.StartDM)
+		r.Get("/api/rooms/{roomID}/messages", chatHandler.GetMessages)
+		r.Get("/api/rooms/{id}/members", chatHandler.GetMembers)
+		r.Post("/api/rooms/{id}/members", chatHandler.AddMember)
+		r.Post("/api/rooms/{id}/leave", chatHandler.LeaveRoom)
+		r.Delete("/api/rooms/{id}", chatHandler.DeleteRoom)
+
+		r.Get("/api/messages/{id}/replies", chatHandler.GetReplies)
+		r.Put("/api/messages/{id}", chatHandler.EditMessage)
+		r.Delete("/api/messages/{id}", chatHandler.DeleteMessage)
+
+		r.Post("/api/upload", uploadHandler.Upload)
+		r.Get("/api/users", userHandler.ListPublic)
+	})
+
+	r.Group(func(r chi.Router) {
+		r.Use(mw.JWTMiddleware(authSvc))
+		r.Use(mw.RequireAdmin)
+
+		r.Get("/api/admin/users", userHandler.List)
+		r.Post("/api/admin/users", userHandler.Create)
+		r.Put("/api/admin/users/{id}", userHandler.Update)
+		r.Delete("/api/admin/users/{id}", userHandler.Delete)
+
+		r.Post("/api/admin/users/{id}/block", userHandler.Block)
+		r.Post("/api/admin/users/{id}/unblock", userHandler.Unblock)
+		r.Post("/api/admin/users/{id}/reset-password", userHandler.ResetPassword)
+
+		r.Get("/api/admin/stats", userHandler.Stats)
+		r.Get("/api/admin/audit", userHandler.AuditLog)
+	})
+
+	log.Printf("listening on :%s", cfg.Port)
+	log.Fatal(http.ListenAndServe(":"+cfg.Port, r))
+}

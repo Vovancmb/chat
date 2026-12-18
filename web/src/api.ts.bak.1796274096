@@ -1,0 +1,123 @@
+export const DOWNLOAD_URL = 'https://chat.a22mail.ru/downloads/a22-messenger-setup.exe'
+
+async function jpost(url: string, body: any, token?: string) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (token) headers.Authorization = `Bearer ${token}`
+  const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) })
+  if (!r.ok) throw new Error(await r.text())
+  return r.status === 204 ? null : r.json()
+}
+async function jget(url: string, token: string) {
+  const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } })
+  if (!r.ok) throw new Error(await r.text())
+  return r.json()
+}
+
+export const login = (u: string, p: string) => jpost('https://chat.a22mail.ru/api/login', { username: u, password: p })
+
+export const getRooms = (t: string) => jget('https://chat.a22mail.ru/api/rooms', t)
+export const getMessages = (t: string, roomID: string) => jget(`https://chat.a22mail.ru/api/rooms/${roomID}/messages`, t)
+export const createRoom = (t: string, name: string, type: string, member_ids: string[] = []) =>
+  jpost('https://chat.a22mail.ru/api/rooms', { name, type, member_ids }, t)
+export const getRoomMembers = (t: string, id: string) => jget(`https://chat.a22mail.ru/api/rooms/${id}/members`, t)
+export const addRoomMember = (t: string, id: string, user_id: string) =>
+  jpost(`https://chat.a22mail.ru/api/rooms/${id}/members`, { user_id }, t)
+
+export const getReplies = (t: string, id: string) => jget(`https://chat.a22mail.ru/api/messages/${id}/replies`, t)
+export async function editMessage(t: string, id: string, content: string) {
+  const r = await fetch(`https://chat.a22mail.ru/api/messages/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
+    body: JSON.stringify({ content }),
+  })
+  if (!r.ok) throw new Error(await r.text())
+  return r.json()
+}
+export async function deleteMessage(t: string, id: string) {
+  const r = await fetch(`https://chat.a22mail.ru/api/messages/${id}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${t}` },
+  })
+  if (!r.ok && r.status !== 204) throw new Error(await r.text())
+}
+
+export const getAllUsers = (t: string) => jget('https://chat.a22mail.ru/api/users', t)
+
+export async function uploadFile(t: string, file: File) {
+  const fd = new FormData()
+  fd.append('file', file)
+  const r = await fetch('https://chat.a22mail.ru/api/upload', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${t}` },
+    body: fd,
+  })
+  if (!r.ok) throw new Error(await r.text())
+  return r.json() as Promise<{ url: string; file_name: string; file_size: number; mime_type: string }>
+}
+
+export const startDM = (t: string, userId: string) =>
+  jpost('https://chat.a22mail.ru/api/dm', { user_id: userId }, t) as Promise<{ id: string; type: string }>
+
+export const getMe = (t: string) => jget('https://chat.a22mail.ru/api/me', t)
+export async function changeMyPassword(t: string, oldPwd: string, newPwd: string) {
+  const r = await fetch('https://chat.a22mail.ru/api/me/password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
+    body: JSON.stringify({ old_password: oldPwd, new_password: newPwd }),
+  })
+  if (!r.ok) throw new Error(await r.text())
+}
+
+export const adminListUsers = (t: string, q = '', filter = 'all') =>
+  jget(`https://chat.a22mail.ru/api/admin/users?q=${encodeURIComponent(q)}&filter=${filter}`, t)
+export const adminCreateUser = (t: string, u: any) => jpost('https://chat.a22mail.ru/api/admin/users', u, t)
+export async function adminUpdateUser(t: string, id: string, patch: any) {
+  const r = await fetch(`https://chat.a22mail.ru/api/admin/users/${id}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}` },
+    body: JSON.stringify(patch),
+  })
+  if (!r.ok) throw new Error(await r.text())
+  return r.json()
+}
+export async function adminDeleteUser(t: string, id: string) {
+  const r = await fetch(`https://chat.a22mail.ru/api/admin/users/${id}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${t}` },
+  })
+  if (!r.ok && r.status !== 204) throw new Error(await r.text())
+}
+export const adminBlockUser = (t: string, id: string, reason = '') =>
+  jpost(`https://chat.a22mail.ru/api/admin/users/${id}/block`, { reason }, t)
+export const adminUnblockUser = (t: string, id: string) =>
+  jpost(`https://chat.a22mail.ru/api/admin/users/${id}/unblock`, {}, t)
+export const adminResetPassword = (t: string, id: string, password: string) =>
+  jpost(`https://chat.a22mail.ru/api/admin/users/${id}/reset-password`, { password }, t)
+export const adminStats = (t: string) => jget('https://chat.a22mail.ru/api/admin/stats', t)
+export const adminAudit = (t: string) => jget('https://chat.a22mail.ru/api/admin/audit', t)
+
+// WebSocket для звонков
+export function callWS(token: string): WebSocket {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws'
+  return new WebSocket(`${proto}://${location.host}/ws/call?token=${token}`)
+}
+
+// Создать групповой чат
+export const createGroupChat = (t: string, name: string, member_ids: string[]) =>
+  jpost('https://chat.a22mail.ru/api/rooms', { name, type: 'group', member_ids }, t)
+
+export async function leaveRoom(t: string, roomID: string) {
+  const r = await fetch(`https://chat.a22mail.ru/api/rooms/${roomID}/leave`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${t}` },
+  })
+  if (!r.ok && r.status !== 204) throw new Error(await r.text())
+}
+
+export async function deleteRoom(t: string, roomID: string) {
+  const r = await fetch(`https://chat.a22mail.ru/api/rooms/${roomID}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${t}` },
+  })
+  if (!r.ok && r.status !== 204) throw new Error(await r.text())
+}

@@ -1,0 +1,55 @@
+import { useState } from 'react'
+import Login from './pages/Login'
+import Chat from './pages/Chat'
+import Admin from './pages/Admin'
+import ChangePassword from './pages/ChangePassword'
+
+export default function App() {
+  const [auth, setAuth] = useState<any>(() => {
+    const raw = localStorage.getItem('auth')
+    return raw ? JSON.parse(raw) : null
+  })
+  const [showAdmin, setShowAdmin] = useState(false)
+  const [showChangePwd, setShowChangePwd] = useState(false)
+
+  function handleLogin(a: any) {
+    localStorage.setItem('auth', JSON.stringify(a))
+    setAuth(a)
+  }
+  function handleLogout() {
+    localStorage.removeItem('auth')
+    setAuth(null)
+    setShowAdmin(false)
+    setShowChangePwd(false)
+  }
+
+  if (!auth) return <Login onLogin={handleLogin} />
+
+  if (auth.must_change_password || showChangePwd) {
+    return <ChangePassword
+      auth={auth}
+      onDone={() => {
+        const updated = { ...auth, must_change_password: false }
+        localStorage.setItem('auth', JSON.stringify(updated))
+        setAuth(updated)
+        setShowChangePwd(false)
+      }}
+    />
+  }
+
+  if (showAdmin && auth.user.role === 'admin') {
+    return <Admin
+      auth={auth}
+      onClose={() => setShowAdmin(false)}
+      onChangePassword={() => { setShowAdmin(false); setShowChangePwd(true) }}
+    />
+  }
+
+  return (
+    <Chat
+      auth={auth}
+      onLogout={handleLogout}
+      onOpenAdmin={auth.user.role === 'admin' ? () => setShowAdmin(true) : undefined}
+    />
+  )
+}

@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">A22 Messenger</string>
+    <string name="title_activity_main">A22 Messenger</string>
+    <string name="package_name">ru.a22mail.messenger</string>
+    <string name="custom_url_scheme">ru.a22mail.messenger</string>
+</resources>

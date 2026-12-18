@@ -1,0 +1,383 @@
+import { useEffect, useState } from 'react'
+import {
+  adminListUsers, adminCreateUser, adminUpdateUser, adminDeleteUser,
+  adminBlockUser, adminUnblockUser, adminResetPassword,
+  adminStats, adminAudit,
+} from '../api'
+import { useIsMobile } from '../hooks/useIsMobile'
+
+type User = {
+  id: string; username: string; display_name: string; role: string;
+  is_blocked: boolean; blocked_reason?: string; must_change_password: boolean;
+  created_at: string; last_login_at?: string;
+}
+type Audit = {
+  id: string; actor_username?: string; action: string;
+  target_username?: string; details?: any; created_at: string;
+}
+type Stats = { total: number; active: number; blocked: number; admins: number }
+
+export default function Admin({ auth, onClose, onChangePassword }: { auth: any; onClose: () => void; onChangePassword: () => void }) {
+  const token = auth.token
+  const isMobile = useIsMobile()
+  const [tab, setTab] = useState<'users' | 'audit'>('users')
+  const [users, setUsers] = useState<User[]>([])
+  const [stats, setStats] = useState<Stats | null>(null)
+  const [audit, setAudit] = useState<Audit[]>([])
+  const [q, setQ] = useState('')
+  const [filter, setFilter] = useState<'all' | 'active' | 'blocked' | 'admin'>('all')
+  const [err, setErr] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  const [createOpen, setCreateOpen] = useState(false)
+  const [newU, setNewU] = useState({ username: '', password: '', display_name: '', role: 'member' })
+  const [createdPwd, setCreatedPwd] = useState<{ username: string; password: string } | null>(null)
+
+  const [resetFor, setResetFor] = useState<User | null>(null)
+  const [newPwd, setNewPwd] = useState('')
+  const [newPwdConfirm, setNewPwdConfirm] = useState('')
+  const [resetError, setResetError] = useState('')
+
+  const [blockFor, setBlockFor] = useState<User | null>(null)
+  const [blockReason, setBlockReason] = useState('')
+
+  async function refresh() {
+    setLoading(true); setErr('')
+    try {
+      const [u, s] = await Promise.all([
+        adminListUsers(token, q, filter),
+        adminStats(token),
+      ])
+      setUsers(u || [])
+      setStats(s)
+      if (tab === 'audit') setAudit(await adminAudit(token))
+    } catch (e: any) { setErr(e.message) }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { refresh() }, [q, filter, tab])
+
+  function genPassword() {
+    const chars = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+    let p = ''
+    for (let i = 0; i < 12; i++) p += chars[Math.floor(Math.random() * chars.length)]
+    return p
+  }
+
+  async function create() {
+    setErr('')
+    try {
+      const u = await adminCreateUser(token, newU)
+      setCreatedPwd({ username: u.username, password: newU.password })
+      setNewU({ username: '', password: '', display_name: '', role: 'member' })
+      setCreateOpen(false)
+      refresh()
+    } catch (e: any) { setErr(e.message) }
+  }
+
+  async function changeRole(u: User, role: string) {
+    try { await adminUpdateUser(token, u.id, { role }); refresh() }
+    catch (e: any) { alert(e.message) }
+  }
+  async function doReset() {
+    if (!resetFor) return
+    if (newPwd.length < 6) { setResetError('Пароль должен быть не менее 6 символов'); return }
+    if (newPwd !== newPwdConfirm) { setResetError('Пароли не совпадают'); return }
+    setResetError('')
+    try {
+      await adminResetPassword(token, resetFor.id, newPwd)
+      setResetFor(null)
+      setNewPwd('')
+      setNewPwdConfirm('')
+      alert(`Пароль пользователя @${resetFor.username} обновлён`)
+      refresh()
+    } catch (e: any) { setResetError(e.message) }
+  }
+  async function doBlock() {
+    if (!blockFor) return
+    try {
+      await adminBlockUser(token, blockFor.id, blockReason)
+      setBlockFor(null); setBlockReason(''); refresh()
+    } catch (e: any) { alert(e.message) }
+  }
+  async function unblock(u: User) {
+    try { await adminUnblockUser(token, u.id); refresh() } catch (e: any) { alert(e.message) }
+  }
+  async function delUser(u: User) {
+    if (u.username === 'admin') { alert('Нельзя удалить admin'); return }
+    if (!confirm(`Удалить пользователя @${u.username}?`)) return
+    try { await adminDeleteUser(token, u.id); refresh() } catch (e: any) { alert(e.message) }
+  }
+  function copyToClipboard(text: string) {
+    navigator.clipboard.writeText(text)
+      .then(() => alert('Скопировано'))
+      .catch(() => alert('Не удалось скопировать'))
+  }
+
+  return (
+    <div style={{ padding: isMobile ? 12 : 24, maxWidth: 1200, margin: '0 auto', minHeight: '100dvh' }}>
+      {/* Header */}
+      <div style={{
+        display: 'flex', flexDirection: isMobile ? 'column' : 'row',
+        justifyContent: 'space-between', alignItems: isMobile ? 'stretch' : 'center',
+        gap: 8, marginBottom: 20,
+      }}>
+        <h2 style={{ margin: 0, fontSize: isMobile ? 18 : 22 }}>👮 Панель администратора</h2>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button onClick={onChangePassword} style={{ ...btnGray, flex: 1, minHeight: 44 }}>🔑 Сменить пароль</button>
+          <button onClick={onClose} style={{ ...btnGray, flex: 1, minHeight: 44 }}>← Назад</button>
+        </div>
+      </div>
+
+      {/* Stats */}
+      {stats && (
+        <div style={{
+          display: 'grid',
+          gridTemplateColumns: isMobile ? '1fr 1fr' : 'repeat(auto-fit, minmax(160px, 1fr))',
+          gap: 10, marginBottom: 20,
+        }}>
+          <div style={statCard('#4a4aff')}><div style={statNum}>{stats.total}</div><div style={statLabel}>Всего</div></div>
+          <div style={statCard('#2a8c3a')}><div style={statNum}>{stats.active}</div><div style={statLabel}>Активных</div></div>
+          <div style={statCard('#a33')}><div style={statNum}>{stats.blocked}</div><div style={statLabel}>Заблокировано</div></div>
+          <div style={statCard('#a97')}><div style={statNum}>{stats.admins}</div><div style={statLabel}>Админов</div></div>
+        </div>
+      )}
+
+      {/* Tabs */}
+      <div style={{ display: 'flex', gap: 8, marginBottom: 16, borderBottom: '1px solid #333', paddingBottom: 8 }}>
+        <button onClick={() => setTab('users')} style={{ ...tabBtn, background: tab === 'users' ? '#4a4aff' : 'transparent' }}>Пользователи</button>
+        <button onClick={() => setTab('audit')} style={{ ...tabBtn, background: tab === 'audit' ? '#4a4aff' : 'transparent' }}>📝 Аудит</button>
+      </div>
+
+      {err && <div style={{ color: '#ff6666', marginBottom: 12, fontSize: 13 }}>{err}</div>}
+
+      {tab === 'users' && (
+        <>
+          {/* Toolbar */}
+          <div style={{
+            display: 'flex', flexDirection: isMobile ? 'column' : 'row',
+            gap: 8, marginBottom: 16,
+          }}>
+            <input placeholder="🔍 Поиск" value={q} onChange={e => setQ(e.target.value)}
+              style={{ ...inp, flex: 1, minWidth: isMobile ? 0 : 200, minHeight: 44 }} />
+            <select value={filter} onChange={e => setFilter(e.target.value as any)}
+              style={{ ...inp, minHeight: 44 }}>
+              <option value="all">Все</option>
+              <option value="active">Активные</option>
+              <option value="blocked">Заблокированные</option>
+              <option value="admin">Админы</option>
+            </select>
+            <button onClick={() => { setCreateOpen(true); setNewU({ username: '', password: genPassword(), display_name: '', role: 'member' }) }}
+              style={{ ...btnPrimary, minHeight: 44 }}>+ Создать</button>
+          </div>
+
+          {/* Table */}
+          <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, minWidth: isMobile ? 720 : 'auto' }}>
+              <thead>
+                <tr style={{ background: '#252545' }}>
+                  <th style={th}>Логин</th><th style={th}>Имя</th><th style={th}>Роль</th>
+                  <th style={th}>Статус</th><th style={th}>Последний вход</th><th style={th}>Действия</th>
+                </tr>
+              </thead>
+              <tbody>
+                {users.map(u => (
+                  <tr key={u.id} style={{ borderBottom: '1px solid #333', opacity: u.is_blocked ? 0.55 : 1 }}>
+                    <td style={td}>
+                      <b>{u.username}</b>
+                      {u.must_change_password && <span title="Должен сменить пароль" style={{ marginLeft: 6, fontSize: 11, color: '#ffb' }}>🔒</span>}
+                    </td>
+                    <td style={td}>{u.display_name}</td>
+                    <td style={td}>
+                      <select value={u.role} onChange={e => changeRole(u, e.target.value)}
+                        style={{ padding: 6, background: '#1a1a2e', color: '#fff', border: '1px solid #444', borderRadius: 4, fontSize: 16 }}>
+                        <option value="member">member</option>
+                        <option value="admin">admin</option>
+                      </select>
+                    </td>
+                    <td style={td}>
+                      {u.is_blocked
+                        ? <span style={{ color: '#ff6666' }}>🚫 {u.blocked_reason || 'заблокирован'}</span>
+                        : <span style={{ color: '#4cd964' }}>✓ активен</span>}
+                    </td>
+                    <td style={td}><span style={{ fontSize: 11, opacity: 0.7 }}>
+                      {u.last_login_at ? new Date(u.last_login_at).toLocaleString('ru-RU') : '—'}
+                    </span></td>
+                    <td style={td}>
+                      <button onClick={() => setResetFor(u)} style={{ ...smallBtn, background: '#4a4aff' }} title="Сбросить пароль">🔑</button>
+                      {u.is_blocked
+                        ? <button onClick={() => unblock(u)} style={{ ...smallBtn, background: '#2a8c3a' }} title="Разблокировать">🔓</button>
+                        : u.username !== 'admin' && <button onClick={() => { setBlockFor(u); setBlockReason('') }} style={{ ...smallBtn, background: '#a33' }} title="Заблокировать">🚫</button>}
+                      {u.username !== 'admin' && <button onClick={() => delUser(u)} style={{ ...smallBtn, background: '#4a2' }} title="Удалить">🗑️</button>}
+                    </td>
+                  </tr>
+                ))}
+                {users.length === 0 && !loading && (
+                  <tr><td colSpan={6} style={{ padding: 30, textAlign: 'center', opacity: 0.5 }}>Ничего не найдено</td></tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+
+      {tab === 'audit' && (
+        <div style={{ overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13, minWidth: isMobile ? 720 : 'auto' }}>
+            <thead>
+              <tr style={{ background: '#252545' }}>
+                <th style={th}>Время</th><th style={th}>Админ</th><th style={th}>Действие</th><th style={th}>Цель</th><th style={th}>Детали</th>
+              </tr>
+            </thead>
+            <tbody>
+              {audit.map(a => (
+                <tr key={a.id} style={{ borderBottom: '1px solid #333' }}>
+                  <td style={td}><span style={{ fontSize: 11 }}>{new Date(a.created_at).toLocaleString('ru-RU')}</span></td>
+                  <td style={td}>{a.actor_username || '—'}</td>
+                  <td style={td}><span style={actionBadge(a.action)}>{a.action}</span></td>
+                  <td style={td}>{a.target_username || '—'}</td>
+                  <td style={td}><span style={{ fontSize: 11, opacity: 0.7 }}>{a.details ? JSON.stringify(a.details) : '—'}</span></td>
+                </tr>
+              ))}
+              {audit.length === 0 && <tr><td colSpan={5} style={{ padding: 30, textAlign: 'center', opacity: 0.5 }}>Записей нет</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* Модалки — на мобилке на всю ширину */}
+      {createOpen && (
+        <Modal onClose={() => setCreateOpen(false)} isMobile={isMobile}>
+          <h3 style={{ marginTop: 0 }}>Создать пользователя</h3>
+          <label style={lbl}>Логин</label>
+          <input value={newU.username} onChange={e => setNewU({ ...newU, username: e.target.value })} style={{ ...inp, width: '100%', marginBottom: 10 }} />
+          <label style={lbl}>Отображаемое имя</label>
+          <input value={newU.display_name} onChange={e => setNewU({ ...newU, display_name: e.target.value })} style={{ ...inp, width: '100%', marginBottom: 10 }} />
+          <label style={lbl}>Пароль (≥6)</label>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 10 }}>
+            <input value={newU.password} onChange={e => setNewU({ ...newU, password: e.target.value })} style={{ ...inp, flex: 1 }} />
+            <button onClick={() => setNewU({ ...newU, password: genPassword() })} style={btnGray}>🎲</button>
+          </div>
+          <label style={lbl}>Роль</label>
+          <select value={newU.role} onChange={e => setNewU({ ...newU, role: e.target.value })} style={{ ...inp, width: '100%', marginBottom: 16 }}>
+            <option value="member">member</option>
+            <option value="admin">admin</option>
+          </select>
+          {err && <div style={{ color: '#ff6666', marginBottom: 10, fontSize: 13 }}>{err}</div>}
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button onClick={create} style={{ ...btnPrimary, flex: 1, minHeight: 44 }}>Создать</button>
+            <button onClick={() => setCreateOpen(false)} style={{ ...btnGray, flex: 1, minHeight: 44 }}>Отмена</button>
+          </div>
+        </Modal>
+      )}
+
+      {createdPwd && (
+        <Modal onClose={() => setCreatedPwd(null)} isMobile={isMobile}>
+          <h3 style={{ marginTop: 0 }}>✅ Пользователь создан</h3>
+          <p>Передайте данные:</p>
+          <div style={{ background: '#1a1a2e', padding: 12, borderRadius: 6, marginBottom: 12, fontFamily: 'monospace', fontSize: 14 }}>
+            <div>Логин: <b>{createdPwd.username}</b></div>
+            <div>Пароль: <b>{createdPwd.password}</b></div>
+          </div>
+          <button onClick={() => copyToClipboard(`Логин: ${createdPwd.username}\nПароль: ${createdPwd.password}`)}
+            style={{ ...btnPrimary, width: '100%', marginBottom: 8, minHeight: 44 }}>📋 Скопировать</button>
+          <button onClick={() => setCreatedPwd(null)} style={{ ...btnGray, width: '100%', minHeight: 44 }}>Закрыть</button>
+        </Modal>
+      )}
+
+      {resetFor && (
+        <Modal onClose={() => { setResetFor(null); setNewPwd(''); setNewPwdConfirm(''); setResetError('') }} isMobile={isMobile}>
+          <h3 style={{ marginTop: 0 }}>🔑 Сбросить пароль</h3>
+          <p>Пользователь: <b>@{resetFor.username}</b></p>
+          <p style={{ fontSize: 13, opacity: 0.7, marginBottom: 12 }}>
+            Задайте новый пароль. Пользователь будет обязан сменить его при первом входе.
+          </p>
+          <label style={lbl}>Новый пароль (≥6)</label>
+          <input
+            type="password"
+            value={newPwd}
+            onChange={e => setNewPwd(e.target.value)}
+            style={{ ...inp, width: '100%', marginBottom: 10 }}
+            autoFocus
+          />
+          <label style={lbl}>Подтвердите пароль</label>
+          <input
+            type="password"
+            value={newPwdConfirm}
+            onChange={e => setNewPwdConfirm(e.target.value)}
+            style={{ ...inp, width: '100%', marginBottom: 12 }}
+          />
+          {resetError && <div style={{ color: '#ff6666', fontSize: 13, marginBottom: 12 }}>{resetError}</div>}
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button
+              onClick={doReset}
+              disabled={!newPwd || newPwd.length < 6 || newPwd !== newPwdConfirm}
+              style={{
+                ...btnPrimary, flex: 1, minHeight: 44,
+                opacity: (!newPwd || newPwd.length < 6 || newPwd !== newPwdConfirm) ? 0.5 : 1,
+                cursor: (!newPwd || newPwd.length < 6 || newPwd !== newPwdConfirm) ? 'not-allowed' : 'pointer',
+              }}
+            >
+              Сбросить
+            </button>
+            <button
+              onClick={() => { setResetFor(null); setNewPwd(''); setNewPwdConfirm(''); setResetError('') }}
+              style={{ ...btnGray, flex: 1, minHeight: 44 }}
+            >
+              Отмена
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {blockFor && (
+        <Modal onClose={() => setBlockFor(null)} isMobile={isMobile}>
+          <h3 style={{ marginTop: 0 }}>Заблокировать @{blockFor.username}</h3>
+          <label style={lbl}>Причина</label>
+          <input value={blockReason} onChange={e => setBlockReason(e.target.value)} placeholder="Например: нарушение правил"
+            style={{ ...inp, width: '100%', marginBottom: 16 }} />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button onClick={doBlock} style={{ ...smallBtn, background: '#a33', flex: 1, padding: 12, minHeight: 44, marginRight: 0 }}>Заблокировать</button>
+            <button onClick={() => setBlockFor(null)} style={{ ...btnGray, flex: 1, minHeight: 44 }}>Отмена</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  )
+}
+
+// Универсальная модалка
+function Modal({ children, onClose, isMobile }: { children: React.ReactNode; onClose: () => void; isMobile: boolean }) {
+  return (
+    <div onClick={onClose} style={{
+      position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+      display: 'flex', alignItems: isMobile ? 'flex-end' : 'center', justifyContent: 'center',
+      zIndex: 200, padding: isMobile ? 0 : 16,
+    }}>
+      <div onClick={e => e.stopPropagation()} style={{
+        background: '#252545', padding: 24,
+        borderRadius: isMobile ? '16px 16px 0 0' : 12,
+        width: isMobile ? '100%' : 440, maxWidth: '100%',
+        maxHeight: '90vh', overflowY: 'auto',
+        paddingBottom: isMobile ? 'max(24px, env(safe-area-inset-bottom))' : 24,
+      }}>
+        {children}
+      </div>
+    </div>
+  )
+}
+
+const btnPrimary: React.CSSProperties = { padding: '8px 16px', background: '#4a4aff', border: 0, color: '#fff', borderRadius: 4, cursor: 'pointer', fontWeight: 600 }
+const btnGray: React.CSSProperties = { padding: '8px 16px', background: '#444', border: 0, color: '#fff', borderRadius: 4, cursor: 'pointer' }
+const inp: React.CSSProperties = { padding: 10, borderRadius: 4, border: '1px solid #444', background: '#1a1a2e', color: '#fff', fontSize: 16 }
+const th: React.CSSProperties = { padding: 10, textAlign: 'left', borderBottom: '1px solid #444', whiteSpace: 'nowrap' }
+const td: React.CSSProperties = { padding: 10 }
+const smallBtn: React.CSSProperties = { padding: '6px 10px', border: 0, color: '#fff', borderRadius: 4, cursor: 'pointer', marginRight: 4, fontSize: 14, minWidth: 36, minHeight: 36 }
+const tabBtn: React.CSSProperties = { padding: '10px 16px', border: 0, color: '#fff', borderRadius: 4, cursor: 'pointer', minHeight: 44 }
+const lbl: React.CSSProperties = { display: 'block', fontSize: 12, opacity: 0.7, marginBottom: 4 }
+function statCard(color: string): React.CSSProperties { return { background: '#252545', padding: 14, borderRadius: 8, borderLeft: `4px solid ${color}` } }
+const statNum: React.CSSProperties = { fontSize: 24, fontWeight: 700 }
+const statLabel: React.CSSProperties = { fontSize: 12, opacity: 0.6 }
+function actionBadge(a: string): React.CSSProperties {
+  const colors: Record<string, string> = { create_user: '#4a4aff', block_user: '#a33', unblock_user: '#2a8c3a', reset_password: '#a97', change_role: '#a7a', delete_user: '#a33', edit_user: '#4a4aff' }
+  return { padding: '2px 8px', borderRadius: 10, background: colors[a] || '#444', fontSize: 11 }
+}

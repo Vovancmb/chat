@@ -1,0 +1,59 @@
+package chat
+
+import (
+	"encoding/json"
+	"sync"
+)
+
+type Hub struct {
+	mu      sync.RWMutex
+	clients map[string]*Client // userID -> client
+}
+
+func NewHub() *Hub {
+	return &Hub{clients: make(map[string]*Client)}
+}
+
+func (h *Hub) Register(c *Client) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if old, ok := h.clients[c.UserID]; ok {
+		close(old.Send)
+		old.Conn.Close()
+	}
+	h.clients[c.UserID] = c
+}
+
+func (h *Hub) Unregister(c *Client) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if cur, ok := h.clients[c.UserID]; ok && cur == c {
+		delete(h.clients, c.UserID)
+		close(c.Send)
+	}
+}
+
+func (h *Hub) IsOnline(userID string) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	_, ok := h.clients[userID]
+	return ok
+}
+
+func (h *Hub) BroadcastToUsers(userIDs []string, payload []byte) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, uid := range userIDs {
+		if c, ok := h.clients[uid]; ok {
+			select {
+			case c.Send <- payload:
+			default:
+			}
+		}
+	}
+}
+
+func mustJSON(v interface{}) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}

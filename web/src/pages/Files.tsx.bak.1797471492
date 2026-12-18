@@ -1,0 +1,277 @@
+import { useEffect, useRef, useState } from 'react'
+import { getOfficeFiles, uploadOfficeFile, createOfficeFile } from '../api'
+import { useIsMobile } from '../hooks/useIsMobile'
+import OfficeEditor from '../components/OfficeEditor'
+
+type CreateType = 'docx' | 'xlsx' | 'pptx'
+
+export default function Files({ auth }: { auth: any }) {
+  const token = auth.token
+  const isMobile = useIsMobile()
+  const [files, setFiles] = useState<any[]>([])
+  const [loading, setLoading] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [editorDoc, setEditorDoc] = useState<{ id: string; mode: 'edit' | 'view' } | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const [showCreateMenu, setShowCreateMenu] = useState(false)
+  const [createModal, setCreateModal] = useState<{ type: CreateType } | null>(null)
+  const [newName, setNewName] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState('')
+
+  async function refresh() {
+    setLoading(true)
+    try {
+      const res = await getOfficeFiles(token)
+      setFiles(res || [])
+    } catch (e) { console.error(e) }
+    finally { setLoading(false) }
+  }
+
+  useEffect(() => { refresh() }, [token])
+
+  async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const f = e.target.files?.[0]; if (!f) return
+    setUploading(true)
+    try {
+      await uploadOfficeFile(token, f)
+      await refresh()
+    } catch (err: any) { alert(err.message) }
+    finally {
+      setUploading(false)
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    }
+  }
+
+  function openCreate(type: CreateType) {
+    setShowCreateMenu(false)
+    setCreateError('')
+    const defaults: Record<CreateType, string> = {
+      docx: 'Новый документ',
+      xlsx: 'Новая таблица',
+      pptx: 'Новая презентация',
+    }
+    setNewName(defaults[type])
+    setCreateModal({ type })
+  }
+
+  async function doCreate() {
+    if (!createModal) return
+    setCreateError('')
+    setCreating(true)
+    try {
+      const res = await createOfficeFile(token, createModal.type, newName.trim() || 'Без названия')
+      setCreateModal(null)
+      await refresh()
+      setEditorDoc({ id: res.id, mode: 'edit' })
+    } catch (e: any) {
+      setCreateError(e.message || 'Ошибка создания')
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  return (
+    <div style={{ flex: 1, display: 'flex', flexDirection: 'column', background: '#f5f5f5', height: '100%', fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif' }}>
+      {/* Шапка */}
+      <div style={{ padding: '16px 20px', borderBottom: '1px solid #e1dfdd', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#fff' }}>
+        <h2 style={{ margin: 0, fontSize: 20, fontWeight: 700, color: '#252423' }}>📁 Файлы</h2>
+        <div style={{ display: 'flex', gap: 8, position: 'relative' }}>
+          <button
+            onClick={() => setShowCreateMenu(v => !v)}
+            style={{
+              padding: '8px 16px', background: '#6264a7', color: '#fff', border: 0,
+              borderRadius: 6, cursor: 'pointer', fontWeight: 600, fontSize: 13,
+            }}
+          >
+            + Создать ▾
+          </button>
+
+          {showCreateMenu && (
+            <>
+              <div onClick={() => setShowCreateMenu(false)} style={{ position: 'fixed', inset: 0, zIndex: 99 }} />
+              <div style={{
+                position: 'absolute', top: '100%', right: 0, marginTop: 4,
+                background: '#fff', border: '1px solid #e1dfdd', borderRadius: 8,
+                boxShadow: '0 4px 12px rgba(0,0,0,0.1)', minWidth: 220, zIndex: 100, overflow: 'hidden',
+              }}>
+                <div style={{ padding: '8px 12px', fontSize: 11, color: '#605e5c', fontWeight: 600, borderBottom: '1px solid #f0f0f0' }}>
+                  СОЗДАТЬ ДОКУМЕНТ
+                </div>
+                <button onClick={() => openCreate('docx')} style={menuItemStyle}>
+                  <span style={{ fontSize: 18 }}>📄</span>
+                  <span>Документ Word</span>
+                </button>
+                <button onClick={() => openCreate('xlsx')} style={menuItemStyle}>
+                  <span style={{ fontSize: 18 }}>📊</span>
+                  <span>Таблица Excel</span>
+                </button>
+                <button onClick={() => openCreate('pptx')} style={menuItemStyle}>
+                  <span style={{ fontSize: 18 }}>📽️</span>
+                  <span>Презентация PowerPoint</span>
+                </button>
+              </div>
+            </>
+          )}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".docx,.doc,.xlsx,.xls,.pptx,.ppt"
+            style={{ display: 'none' }}
+            onChange={handleFileChange}
+          />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={uploading}
+            style={{
+              padding: '8px 16px', background: '#fff', color: '#6264a7', border: '1px solid #6264a7',
+              borderRadius: 6, cursor: uploading ? 'wait' : 'pointer',
+              fontWeight: 600, fontSize: 13, opacity: uploading ? 0.6 : 1,
+            }}
+          >
+            {uploading ? '⏳ Загрузка...' : '📎 Загрузить'}
+          </button>
+        </div>
+      </div>
+
+      {/* Список файлов */}
+      <div style={{ flex: 1, overflowY: 'auto', padding: 20 }}>
+        {loading && files.length === 0 && (
+          <div style={{ textAlign: 'center', color: '#888', padding: 40 }}>Загрузка...</div>
+        )}
+        {!loading && files.length === 0 && (
+          <div style={{ textAlign: 'center', color: '#888', padding: 40 }}>
+            <div style={{ fontSize: 48, marginBottom: 8 }}>📄</div>
+            <div style={{ marginBottom: 16 }}>Нет документов. Создайте первый файл.</div>
+            <button
+              onClick={() => openCreate('docx')}
+              style={{ padding: '10px 20px', background: '#6264a7', color: '#fff', border: 0, borderRadius: 6, cursor: 'pointer', fontWeight: 600 }}
+            >
+              + Создать документ
+            </button>
+          </div>
+        )}
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(auto-fill, minmax(240px, 1fr))', gap: 12 }}>
+          {files.map(f => {
+            const icon = (f.file_type === 'xlsx' || f.file_type === 'xls') ? '📊'
+              : (f.file_type === 'pptx' || f.file_type === 'ppt') ? '📽️' : '📄'
+            return (
+              <div key={f.id} style={{
+                background: '#fff', borderRadius: 8, padding: 16,
+                border: '1px solid #e1dfdd', display: 'flex', flexDirection: 'column', gap: 10,
+              }}>
+                <div style={{ fontSize: 32 }}>{icon}</div>
+                <div style={{ fontWeight: 600, fontSize: 14, color: '#252423', wordBreak: 'break-word' }}>
+                  {f.file_name}
+                </div>
+                <div style={{ fontSize: 11, color: '#605e5c' }}>
+                  {new Date(f.created_at).toLocaleDateString('ru-RU')}
+                </div>
+                <div style={{ display: 'flex', gap: 6, marginTop: 'auto', flexWrap: 'wrap' }}>
+                  <a
+                    href={officeUri(f.file_type, auth.user.username, token, f.id, f.file_name)}
+                    style={{ ...btnSmall, textDecoration: 'none', textAlign: 'center', display: 'inline-block' }}
+                    title="Открыть в MS Office"
+                  >✏️ Открыть</a>
+                  <a
+                    href={`https://chat.a22mail.ru/api/office/download/${f.id}`}
+                    download={f.file_name}
+                    style={{ ...btnSmall, background: '#f0f0f0', color: '#252423', textDecoration: 'none', textAlign: 'center', display: 'inline-block' }}
+                    title="Скачать"
+                  >📥 Скачать</a>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Модалка создания */}
+      {createModal && (
+        <div onClick={() => setCreateModal(null)} style={overlayStyle}>
+          <div onClick={e => e.stopPropagation()} style={modalStyle}>
+            <h3 style={{ marginTop: 0, color: '#fff' }}>
+              {createModal.type === 'docx' ? '📄 Новый документ Word' :
+               createModal.type === 'xlsx' ? '📊 Новая таблица Excel' :
+               '📽️ Новая презентация PowerPoint'}
+            </h3>
+            <label style={{ display: 'block', fontSize: 12, opacity: 0.8, marginBottom: 6 }}>Название</label>
+            <input
+              value={newName}
+              onChange={e => setNewName(e.target.value)}
+              placeholder="Например: Отчёт за квартал"
+              autoFocus
+              onKeyDown={e => e.key === 'Enter' && !e.shiftKey && doCreate()}
+              style={{
+                width: '100%', padding: 10, borderRadius: 6, border: '1px solid #444',
+                background: '#1a1a2e', color: '#fff', fontSize: 14, marginBottom: 12, boxSizing: 'border-box',
+              }}
+            />
+            {createError && <div style={{ color: '#ff8888', fontSize: 12, marginBottom: 8 }}>{createError}</div>}
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                onClick={doCreate}
+                disabled={creating}
+                style={{
+                  flex: 1, padding: 12, background: '#6264a7', color: '#fff',
+                  border: 0, borderRadius: 6, cursor: creating ? 'wait' : 'pointer',
+                  fontWeight: 600, fontSize: 14, opacity: creating ? 0.6 : 1,
+                }}
+              >
+                {creating ? 'Создание...' : 'Создать и открыть'}
+              </button>
+              <button
+                onClick={() => setCreateModal(null)}
+                style={{ flex: 1, padding: 12, background: '#444', color: '#fff', border: 0, borderRadius: 6, cursor: 'pointer', fontSize: 14 }}
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Редактор */}
+      {editorDoc && (
+        <OfficeEditor
+          token={token}
+          docId={editorDoc.id}
+          mode={editorDoc.mode}
+          onClose={() => { setEditorDoc(null); refresh() }}
+        />
+      )}
+    </div>
+  )
+}
+
+const btnSmall: React.CSSProperties = {
+  flex: 1, padding: '8px 10px', background: '#6264a7', color: '#fff',
+  border: 0, borderRadius: 6, cursor: 'pointer', fontSize: 12, fontWeight: 600,
+}
+const menuItemStyle: React.CSSProperties = {
+  display: 'flex', alignItems: 'center', gap: 10,
+  width: '100%', padding: '12px 16px',
+  background: 'transparent', border: 0, cursor: 'pointer',
+  fontSize: 14, color: '#252423', textAlign: 'left',
+}
+const overlayStyle: React.CSSProperties = {
+  position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.5)',
+  display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 500,
+}
+const modalStyle: React.CSSProperties = {
+  background: '#252545', padding: 24, borderRadius: 12,
+  width: 440, maxWidth: '90vw', color: '#fff',
+}
+
+function officeUri(ext: string, _username: string, _token: string, docID: string, filename: string): string {
+  const scheme = (ext === 'xlsx' || ext === 'xls') ? 'ms-excel'
+    : (ext === 'pptx' || ext === 'ppt') ? 'ms-powerpoint'
+    : 'ms-word'
+  const safeName = encodeURIComponent(filename)
+  // Без учётных данных в URL: Excel/Word запросит логин и пароль сам.
+  // Иначе MS Office блокирует вход как «небезопасный метод».
+  const url = `https://chat.a22mail.ru/webdav/${docID}/${safeName}`
+  return `${scheme}:ofe|u|${url}`
+}
